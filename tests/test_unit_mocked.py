@@ -566,17 +566,12 @@ def test_clue_redaction_untrusted_delimiters_and_embedding_cache():
 
     GeminiService.clear_embedding_cache()
     calls = {"count": 0}
-
-    class FakeEmbedItem:
-        values = [0.1, 0.2, 0.3]
-
-    class FakeEmbedResp:
-        embeddings = [FakeEmbedItem()]
+    from types import SimpleNamespace
 
     class FakeModels:
         async def embed_content(self, **kwargs):
             calls["count"] += 1
-            return FakeEmbedResp()
+            return SimpleNamespace(embeddings=[SimpleNamespace(values=[0.1, 0.2, 0.3])])
 
     class FakeAio:
         models = FakeModels()
@@ -837,28 +832,15 @@ def test_persistent_db_rate_limiter_survives_cold_starts():
     assert limiter_cold_2.is_allowed("10.0.0.1", "scope-a") is True
 
 
-def test_postgresql_sql_translation_and_row_locking_paths(monkeypatch):
-    assert db.is_postgres_url("postgresql://user:pass@ep-host.neon.tech/neondb?sslmode=require") is True
-    assert db.is_postgres_url("postgres://user:pass@localhost:5432/app") is True
-    assert db.is_postgres_url("") is False
-    assert db._adapt_sql("SELECT * FROM items WHERE id = ? AND status = ?", True) == (
-        "SELECT * FROM items WHERE id = %s AND status = %s"
-    )
-
-    executed_sql: list[str] = []
-
+def _make_fake_pg_conn(row_queue, executed_sql):
     class FakePgCursor:
-        def __init__(self, row_queue):
-            self._row_queue = row_queue
+        def __init__(self):
             self._current = None
             self.rowcount = 1
 
         def execute(self, sql, params=()):
             executed_sql.append(sql)
-            if self._row_queue:
-                self._current = self._row_queue.pop(0)
-            else:
-                self._current = None
+            self._current = row_queue.pop(0) if row_queue else None
 
         def fetchone(self):
             return self._current
@@ -867,13 +849,12 @@ def test_postgresql_sql_translation_and_row_locking_paths(monkeypatch):
             return []
 
     class FakePgConnection:
-        def __init__(self, row_queue):
-            self._row_queue = row_queue
+        def __init__(self):
             self.committed = False
             self.rolled_back = False
 
         def cursor(self):
-            return FakePgCursor(self._row_queue)
+            return FakePgCursor()
 
         def commit(self):
             self.committed = True
@@ -884,8 +865,19 @@ def test_postgresql_sql_translation_and_row_locking_paths(monkeypatch):
         def close(self):
             pass
 
-    # Verify Postgres init_db DDL & advisory lock
-    pg_conn = FakePgConnection([])
+    return FakePgConnection()
+
+
+def test_postgresql_sql_translation_and_row_locking_paths(monkeypatch):
+    assert db.is_postgres_url("postgresql://user:pass@ep-host.neon.tech/neondb?sslmode=require") is True
+    assert db.is_postgres_url("postgres://user:pass@localhost:5432/app") is True
+    assert db.is_postgres_url("") is False
+    assert db._adapt_sql("SELECT * FROM items WHERE id = ? AND status = ?", True) == (
+        "SELECT * FROM items WHERE id = %s AND status = %s"
+    )
+
+    executed_sql: list[str] = []
+    pg_conn = _make_fake_pg_conn([], executed_sql)
     monkeypatch.setattr(db, "get_connection", lambda: pg_conn)
     db.init_db()
     assert pg_conn.committed is True
@@ -893,9 +885,8 @@ def test_postgresql_sql_translation_and_row_locking_paths(monkeypatch):
     assert any("SERIAL PRIMARY KEY" in s for s in executed_sql)
     assert any("ADD COLUMN IF NOT EXISTS confidential_evidence" in s for s in executed_sql)
 
-    # Verify Postgres FOR UPDATE row-locking path in redeem_match_pin_atomic
     executed_sql.clear()
-    pg_redeem_conn = FakePgConnection([{"lost_item_id": "lost-1", "found_item_id": "found-1"}])
+    pg_redeem_conn = _make_fake_pg_conn([{"lost_item_id": "lost-1", "found_item_id": "found-1"}], executed_sql)
     monkeypatch.setattr(db, "get_connection", lambda: pg_redeem_conn)
     redeemed_at = db.redeem_match_pin_atomic("match-1", "staff-1")
     assert redeemed_at is not None
@@ -1016,15 +1007,14 @@ def test_atomic_transaction_rollback_and_migration_idempotency(mocked_client):
 
     before_count = len(db.list_open_items())
     # Verify failed atomic transaction rolls back without partial writes
-    with pytest.raises(RuntimeError, match="forced failure"):
-        with atomic_transaction(db.get_connection) as tx:
-            tx.execute(
-                "INSERT INTO items (id, report_type, item_name, category, brand, primary_color, "
-                "distinguishing_marks, public_summary, hidden_verification_facts, location_zone, "
-                "reported_at, contact_email, embedding_json) VALUES "
-                "('temp-rollback-id', 'LOST', 'Temp', 'Cat', 'B', 'Red', '', 'S', '[]', 'Zone', '2026-01-01', 'a@b.com', '[]')"
-            )
-            raise RuntimeError("forced failure")
+    with pytest.raises(RuntimeError, match="forced failure"), atomic_transaction(db.get_connection) as tx:
+        tx.execute(
+            "INSERT INTO items (id, report_type, item_name, category, brand, primary_color, "
+            "distinguishing_marks, public_summary, hidden_verification_facts, location_zone, "
+            "reported_at, contact_email, embedding_json) VALUES "
+            "('temp-rollback-id', 'LOST', 'Temp', 'Cat', 'B', 'Red', '', 'S', '[]', 'Zone', '2026-01-01', 'a@b.com', '[]')"
+        )
+        raise RuntimeError("forced failure")
     assert db.get_item_by_id("temp-rollback-id") is None
     assert len(db.list_open_items()) == before_count
 
@@ -1129,8 +1119,9 @@ def test_frontend_static_assets_and_accessibility_structure(mocked_client):
     assert mocked_client.head("/").status_code == 200
     assert mocked_client.head("/health").status_code == 200
 
+    assert mocked_client.get("/static/tailwind.css").status_code == 200
+    assert "/static/tailwind.css" in html
     for js_path in (
-        "/static/js/tailwind-config.js",
         "/static/js/a11y.js",
         "/static/js/api.js",
         "/static/js/ui.js",
@@ -1457,6 +1448,8 @@ def test_gemini_service_retries_errors_and_embedding_cache(mocked_client, monkey
     with pytest.raises(GeminiRateLimitError):
         asyncio.run(svc.embed_text("rate limited text"))
 
+
+def test_mocked_demo_run_and_report_field_validation(mocked_client, monkeypatch):
     # Exercise mocked /api/demo/run endpoint cleanly
     async def mock_gen(self, prompt, response_schema, **_kwargs):
         if response_schema is IntakeExtraction:
@@ -1502,3 +1495,75 @@ def test_gemini_service_retries_errors_and_embedding_cache(mocked_client, monkey
         "/api/reports",
         data={"report_type": "LOST", "description": "Valid description here", "location_zone": " ", "contact_email": "u@campus.edu"},
     ).status_code == 400
+
+
+def test_additional_error_paths_and_auth_guards(mocked_client, monkeypatch):
+    from types import SimpleNamespace
+    from google.genai import errors as genai_errors
+
+    svc = GeminiService()
+
+    async def empty_text(**_kwargs):
+        return SimpleNamespace(text="")
+
+    svc.client = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=empty_text, embed_content=None)))
+    with pytest.raises(GeminiServiceError):
+        asyncio.run(svc.generate_structured("hi", IntakeExtraction))
+
+    async def bad_json(**_kwargs):
+        return SimpleNamespace(text="{not-json")
+
+    svc.client.aio.models.generate_content = bad_json
+    with pytest.raises(GeminiServiceError):
+        asyncio.run(svc.generate_structured("hi", IntakeExtraction))
+
+    class FakeApiError(genai_errors.APIError):
+        def __init__(self, code, message):
+            self.code = code
+            self.message = message
+
+    async def err_500(**_kwargs):
+        raise FakeApiError(500, "Internal")
+
+    svc.client.aio.models.generate_content = err_500
+    with pytest.raises(GeminiServiceError):
+        asyncio.run(svc.generate_structured("hi", IntakeExtraction))
+
+    async def empty_embed(**_kwargs):
+        return SimpleNamespace(embeddings=[])
+
+    svc.client.aio.models.embed_content = empty_embed
+    with pytest.raises(GeminiServiceError):
+        asyncio.run(svc.embed_text("hi"))
+
+    svc.client.aio.models.embed_content = err_500
+    with pytest.raises(GeminiServiceError):
+        asyncio.run(svc.embed_text("hi"))
+
+    # Exercise auth / validation errors in routes
+    mocked_client.post("/api/demo/reset", headers={"X-Admin-Token": ADMIN_TOKEN})
+    match = db.list_matches()[0]
+    assert mocked_client.post(
+        f"/api/matches/{match.id}/manual-review",
+        headers={"Authorization": f"Bearer {STAFF_TOKEN}"},
+        json={"decision": "MAYBE", "audit_reason": "Valid length reason"},
+    ).status_code == 400
+    assert mocked_client.post(
+        f"/api/matches/{match.id}/manual-review",
+        headers={"X-Staff-Token": STAFF_TOKEN},
+        json={"decision": "REJECT", "audit_reason": "no"},
+    ).status_code == 400
+    assert mocked_client.post(
+        "/api/matches/nonexistent-id/manual-review",
+        headers={"X-Staff-Token": STAFF_TOKEN},
+        json={"decision": "REJECT", "audit_reason": "Valid audit reason"},
+    ).status_code == 404
+    assert mocked_client.get("/api/notifications").status_code == 401
+    assert mocked_client.post("/api/notifications/n1/read").status_code == 401
+
+    monkeypatch.setenv("STAFF_AUTH_TOKEN", "")
+    monkeypatch.setenv("DEMO_ADMIN_TOKEN", "")
+    monkeypatch.setattr(app_config, "STAFF_AUTH_TOKEN", "")
+    monkeypatch.setattr(app_config, "DEMO_ADMIN_TOKEN", "")
+    assert mocked_client.get("/api/staff/desk", headers={"X-Staff-Token": STAFF_TOKEN}).status_code == 503
+    assert mocked_client.post("/api/demo/reset", headers={"X-Admin-Token": ADMIN_TOKEN}).status_code == 403

@@ -8,11 +8,13 @@ import logging
 import re
 import sqlite3
 import struct
+import sys
 import time
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 import zlib
 
 from core.config import ALLOWED_MIME_TYPES, MAX_IMAGE_BYTES
+from db import ops_repo as _ops_repo
 
 logger = logging.getLogger(__name__)
 
@@ -22,17 +24,9 @@ MAX_IMAGE_DIM = 8192
 MAX_IMAGE_PIXELS = 40_000_000
 
 
-def _decode_png_dimensions(data: bytes) -> Tuple[int, int]:
-    """Structurally decode PNG chunks, decompress IDAT stream, and verify IEND."""
-    if len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n":
-        raise ValueError("Invalid PNG header.")
-
+def _iter_png_chunks(data: bytes) -> Iterable[Tuple[bytes, bytes]]:
+    """Yield validated PNG (chunk_type, chunk_data) tuples after the 8-byte signature."""
     pos = 8
-    width = height = 0
-    idat_chunks: List[bytes] = []
-    saw_ihdr = False
-    saw_iend = False
-
     while pos + 8 <= len(data):
         length = struct.unpack(">I", data[pos:pos + 4])[0]
         chunk_type = data[pos + 4:pos + 8]
@@ -41,10 +35,23 @@ def _decode_png_dimensions(data: bytes) -> Tuple[int, int]:
         crc_end = chunk_end + 4
         if crc_end > len(data):
             raise ValueError("Truncated PNG chunk.")
+        yield chunk_type, data[chunk_start:chunk_end]
+        if chunk_type == b"IEND":
+            return
+        pos = crc_end
 
-        chunk_data = data[chunk_start:chunk_end]
+
+def _decode_png_dimensions(data: bytes) -> Tuple[int, int]:
+    """Structurally decode PNG chunks, decompress IDAT stream, and verify IEND."""
+    if len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("Invalid PNG header.")
+
+    width = height = 0
+    idat_chunks: List[bytes] = []
+    saw_ihdr = saw_iend = False
+    for chunk_type, chunk_data in _iter_png_chunks(data):
         if chunk_type == b"IHDR":
-            if length != 13:
+            if len(chunk_data) != 13:
                 raise ValueError("Corrupt PNG IHDR chunk.")
             width, height = struct.unpack(">II", chunk_data[:8])
             saw_ihdr = True
@@ -52,21 +59,53 @@ def _decode_png_dimensions(data: bytes) -> Tuple[int, int]:
             idat_chunks.append(chunk_data)
         elif chunk_type == b"IEND":
             saw_iend = True
-            break
-
-        pos = crc_end
 
     if not saw_ihdr or not idat_chunks or not saw_iend:
         raise ValueError("Incomplete PNG structure (missing IHDR, IDAT, or IEND).")
 
     try:
-        raw_pixels = zlib.decompress(b"".join(idat_chunks))
-        if not raw_pixels:
+        if not zlib.decompress(b"".join(idat_chunks)):
             raise ValueError("Empty PNG pixel stream.")
     except zlib.error as e:
         raise ValueError(f"Corrupt PNG image stream: {e}") from e
-
     return width, height
+
+
+_JPEG_SOF_MARKERS = frozenset({
+    0xC0, 0xC1, 0xC2, 0xC3,
+    0xC5, 0xC6, 0xC7,
+    0xC9, 0xCA, 0xCB,
+    0xCD, 0xCE, 0xCF,
+})
+
+
+def _skip_jpeg_ff_padding(data: bytes, pos: int) -> int:
+    while pos < len(data) and data[pos] != 0xFF:
+        pos += 1
+    while pos < len(data) and data[pos] == 0xFF:
+        pos += 1
+    return pos
+
+
+def _parse_jpeg_segment(data: bytes, pos: int) -> Tuple[Optional[Tuple[int, int]], int]:
+    """Inspect a single JPEG marker segment; returns (dims, next_pos) or raises on invalid marker."""
+    marker = data[pos]
+    pos += 1
+    if marker in (0xD8, 0xD9) or (0xD0 <= marker <= 0xD7) or marker == 0x01:
+        return None, pos
+    if pos + 2 > len(data):
+        return None, len(data)
+    seg_len = struct.unpack(">H", data[pos:pos + 2])[0]
+    if seg_len < 2 or pos + seg_len > len(data):
+        raise ValueError("Corrupt JPEG segment length.")
+    if marker in _JPEG_SOF_MARKERS:
+        if pos + 7 > len(data):
+            raise ValueError("Truncated JPEG frame header.")
+        height, width = struct.unpack(">HH", data[pos + 3:pos + 7])
+        return (width, height), len(data)
+    if marker == 0xDA:
+        return None, len(data)
+    return None, pos + seg_len
 
 
 def _decode_jpeg_dimensions(data: bytes) -> Tuple[int, int]:
@@ -77,37 +116,13 @@ def _decode_jpeg_dimensions(data: bytes) -> Tuple[int, int]:
         raise ValueError("Truncated JPEG image (missing EOI marker).")
 
     pos = 2
-    sof_markers = {
-        0xC0, 0xC1, 0xC2, 0xC3,
-        0xC5, 0xC6, 0xC7,
-        0xC9, 0xCA, 0xCB,
-        0xCD, 0xCE, 0xCF,
-    }
     while pos + 2 <= len(data):
-        if data[pos] != 0xFF:
-            pos += 1
-            continue
-        while pos < len(data) and data[pos] == 0xFF:
-            pos += 1
+        pos = _skip_jpeg_ff_padding(data, pos)
         if pos >= len(data):
             break
-        marker = data[pos]
-        pos += 1
-        if marker in (0xD8, 0xD9) or (0xD0 <= marker <= 0xD7) or marker == 0x01:
-            continue
-        if pos + 2 > len(data):
-            break
-        seg_len = struct.unpack(">H", data[pos:pos + 2])[0]
-        if seg_len < 2 or pos + seg_len > len(data):
-            raise ValueError("Corrupt JPEG segment length.")
-        if marker in sof_markers:
-            if pos + 7 > len(data):
-                raise ValueError("Truncated JPEG frame header.")
-            height, width = struct.unpack(">HH", data[pos + 3:pos + 7])
-            return width, height
-        if marker == 0xDA:  # Start of Scan (SOS)
-            break
-        pos += seg_len
+        dims, pos = _parse_jpeg_segment(data, pos)
+        if dims is not None:
+            return dims
 
     raise ValueError("JPEG frame dimensions (SOF marker) not found.")
 
@@ -366,12 +381,14 @@ class SlidingWindowRateLimiter:
         mod = type(exc).__module__ or ""
         return mod.startswith("psycopg")
 
+    @staticmethod
+    def _rate_repo() -> Any:
+        return sys.modules.get("db.database") or _ops_repo
+
     def _db_op(self, client_id: str, item_id: str, record: bool) -> Optional[tuple[bool, int]]:
         try:
-            from db.database import check_and_record_rate_limit
-
             key = self._get_key(client_id, item_id)
-            return check_and_record_rate_limit(
+            return self._rate_repo().check_and_record_rate_limit(
                 scope_key=key,
                 max_attempts=self.max_attempts,
                 window_seconds=self.window_seconds,
@@ -428,8 +445,6 @@ class SlidingWindowRateLimiter:
         """Reset all tracked rate-limit counters for this limiter namespace."""
         self.attempts.clear()
         try:
-            from db.database import clear_rate_limits
-
-            clear_rate_limits(f"{self.namespace}:")
+            self._rate_repo().clear_rate_limits(f"{self.namespace}:")
         except (sqlite3.Error, ImportError, OSError, RuntimeError, ValueError) as exc:
             logger.warning("Skipped persisted rate-limit cleanup (%s)", type(exc).__name__)

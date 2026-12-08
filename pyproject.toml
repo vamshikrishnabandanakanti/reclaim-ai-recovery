@@ -32,9 +32,13 @@ line-length = 120
 exclude = [".venv", ".vercel", "__pycache__"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "B"]
-# E501 allowed for structured LLM prompt strings & SQL blocks; B008 needed for FastAPI Form/Body/Header/File defaults.
-ignore = ["E501", "B008"]
+select = ["E", "F", "W", "B", "C90", "S", "SIM", "RUF"]
+# E501 allowed for structured LLM prompt strings & SQL blocks; B008 needed for FastAPI Form/Body/Header/File defaults;
+# S101/S105/S106 needed for test assertions & offline test fixture tokens.
+ignore = ["E501", "B008", "RUF001"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*.py" = ["S101", "S105", "S106"]
 
 [tool.pytest.ini_options]
 asyncio_default_fixture_loop_scope = "function"

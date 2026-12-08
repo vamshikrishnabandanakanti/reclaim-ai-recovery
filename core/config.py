@@ -7,10 +7,10 @@ except ImportError:
     env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
     if os.path.exists(env_path):
         with open(env_path, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    k, v = line.split("=", 1)
+            for raw_line in f:
+                cleaned = raw_line.strip()
+                if cleaned and not cleaned.startswith("#") and "=" in cleaned:
+                    k, v = cleaned.split("=", 1)
                     os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
 
 # API Key, Database & Service Auth Tokens

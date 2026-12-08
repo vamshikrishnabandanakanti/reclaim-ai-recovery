@@ -1,6 +1,7 @@
 import asyncio
+import re
 import time
-from typing import Optional
+from typing import ClassVar, Optional
 
 from pydantic import BaseModel, Field
 
@@ -29,7 +30,6 @@ from db.database import (
     insert_match,
     list_open_item_rows,
 )
-import re
 
 
 class MatchEvaluation(BaseModel):
@@ -46,7 +46,7 @@ class DetectiveMatcherAgent:
     attribute overlap, spatial proximity, timestamps, and multimodal Gemini evaluation.
     """
 
-    ADJACENT_ZONES: dict[str, list[str]] = {
+    ADJACENT_ZONES: ClassVar[dict[str, list[str]]] = {
         "Central Library": ["Library Reading Hall", "Library Stacks"],
         "Library Reading Hall": ["Central Library", "Library Stacks"],
         "Library Stacks": ["Central Library", "Library Reading Hall"],

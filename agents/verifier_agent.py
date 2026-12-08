@@ -168,9 +168,7 @@ class VerificationAgent:
         q = " ".join((question or "").strip().lower().split())
         if len(ans) < 2 or ans in {"n/a", "na", "none", "unknown", "idk", "yes", "no", "maybe"}:
             return True
-        if ans == q:
-            return True
-        return False
+        return ans == q
 
     @staticmethod
     def _build_verification_prompt(

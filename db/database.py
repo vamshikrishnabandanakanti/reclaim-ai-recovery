@@ -8,7 +8,7 @@ from typing import Any
 from db.connection import (
     adapt_sql as _adapt_sql,
     get_connection as _default_get_connection,
-    is_postgres_url as is_postgres_url,
+    is_postgres_url,
 )
 from db.item_repo import (
     get_item_by_id,

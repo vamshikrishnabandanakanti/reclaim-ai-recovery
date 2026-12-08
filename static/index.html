@@ -5,8 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>reclaim. — Lost doesn't mean gone.</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23FAFAFA' stroke-width='2.2'%3E%3Crect width='24' height='24' rx='5' fill='%2309090B' stroke='none'/%3E%3Ccircle cx='11' cy='11' r='6'/%3E%3Cpath d='m19 19-3-3'/%3E%3C/svg%3E" />
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script src="/static/js/tailwind-config.js"></script>
+  <link rel="stylesheet" href="/static/tailwind.css" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
@@ -179,7 +178,7 @@
                 <span class="text-[13px] font-semibold text-[#FAFAFA]">Notifications</span>
                 <span class="text-[11px] text-[#94949E]">Your reported cases</span>
               </div>
-              <div id="notifList" class="divide-y divide-[#27272A] max-h-80 overflow-y-auto">
+              <div id="notifList" tabindex="0" role="region" aria-label="Notification items" class="divide-y divide-[#27272A] max-h-80 overflow-y-auto focus-ring">
                 <div class="p-4 text-[12px] text-[#A1A1AA]">Submit a report to receive scoped match and recovery updates.</div>
               </div>
             </div>
@@ -663,7 +662,7 @@
               <h2 class="text-[13px] font-semibold text-[#FAFAFA]">Execution &amp; Audit Trace</h2>
               <span id="statStatus" class="text-[12px] font-mono text-[#A1A1AA]">Ready</span>
             </div>
-            <div id="tracePanel" aria-live="polite" class="divide-y divide-[#27272A] font-mono text-[12px] max-h-[460px] overflow-y-auto">
+            <div id="tracePanel" tabindex="0" role="region" aria-label="Agent execution trace" aria-live="polite" class="divide-y divide-[#27272A] font-mono text-[12px] max-h-[460px] overflow-y-auto focus-ring">
               <div class="p-5 text-[#94949E]">No trace events loaded yet. Submit a report, verify a match, or inspect historical audit logs.</div>
             </div>
           </div>

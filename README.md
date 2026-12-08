@@ -7,7 +7,7 @@
 ## Architecture
 
 ```
-Browser UI (static/index.html + static/styles.css + static/js/{tailwind-config,a11y,api,ui,cases,verify,desk,app}.js)
+Browser UI (static/index.html + static/tailwind.css + static/styles.css + static/js/{a11y,api,ui,cases,verify,desk,app}.js)
         │
         ▼
 FastAPI Application Layer (main.py + routes/{auth,reports,recovery}.py)

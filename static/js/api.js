@@ -68,7 +68,9 @@
     map[itemId] = token;
     try {
       localStorage.setItem(CLAIM_TOKENS_KEY, JSON.stringify(map));
-    } catch (_) {}
+    } catch (err) {
+      console.warn('[reclaim] Failed to persist claim token', err);
+    }
   }
 
   function getStaffToken() {
@@ -91,13 +93,17 @@
     try {
       sessionStorage.setItem(STAFF_TOKEN_KEY, token);
       sessionStorage.setItem(STAFF_ID_KEY, staffId);
-    } catch (_) {}
+    } catch (err) {
+      console.warn('[reclaim] Failed to store staff session', err);
+    }
   }
 
   function clearStaffToken() {
     try {
       sessionStorage.removeItem(STAFF_TOKEN_KEY);
-    } catch (_) {}
+    } catch (err) {
+      console.warn('[reclaim] Failed to clear staff session', err);
+    }
   }
 
   window.ReclaimAPI = {

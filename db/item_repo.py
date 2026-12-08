@@ -2,6 +2,7 @@
 Repository functions for lost and found item records.
 """
 
+import json
 from typing import Any, Optional
 
 from db.connection import db_session, exec_sql
@@ -63,6 +64,11 @@ def batch_fetch_public_items(cursor: Any, item_ids: set[str], is_pg: bool = Fals
     clean_ids = sorted(i for i in item_ids if i)
     if not clean_ids:
         return {}
-    placeholders = ", ".join(["?"] * len(clean_ids))
-    exec_sql(cursor, f"SELECT * FROM items WHERE id IN ({placeholders})", clean_ids, is_pg)
+    if is_pg:
+        cursor.execute("SELECT * FROM items WHERE id = ANY(%s)", (clean_ids,))
+    else:
+        cursor.execute(
+            "SELECT * FROM items WHERE id IN (SELECT value FROM json_each(?))",
+            (json.dumps(clean_ids),),
+        )
     return {row["id"]: serialize_public_item(row) for row in cursor.fetchall()}

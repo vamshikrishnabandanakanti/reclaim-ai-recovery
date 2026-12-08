@@ -3,6 +3,7 @@ Repository functions for notifications, audit logs, persistent rate limits, and 
 """
 
 from datetime import datetime, timezone
+import json
 import time
 from typing import Optional
 import uuid
@@ -40,21 +41,31 @@ def list_notifications_for_claim_tokens(claim_tokens: list[str]) -> list[dict]:
     clean_tokens = [t.strip() for t in claim_tokens if t and t.strip()]
     if not clean_tokens:
         return []
-    placeholders = ", ".join(["?"] * len(clean_tokens))
     with db_session(resolve_connection) as (_, cursor, is_pg):
-        exec_sql(
-            cursor,
-            f"""
-            SELECT n.id, n.item_id, n.match_id, n.title, n.message, n.is_read, n.created_at
-            FROM notifications n
-            INNER JOIN items i ON n.item_id = i.id
-            WHERE i.claim_token IN ({placeholders})
-            ORDER BY n.created_at DESC
-            LIMIT ?
-            """,
-            [*clean_tokens, app_config.NOTIFICATION_FETCH_LIMIT],
-            is_pg,
-        )
+        if is_pg:
+            cursor.execute(
+                """
+                SELECT n.id, n.item_id, n.match_id, n.title, n.message, n.is_read, n.created_at
+                FROM notifications n
+                INNER JOIN items i ON n.item_id = i.id
+                WHERE i.claim_token = ANY(%s)
+                ORDER BY n.created_at DESC
+                LIMIT %s
+                """,
+                (clean_tokens, app_config.NOTIFICATION_FETCH_LIMIT),
+            )
+        else:
+            cursor.execute(
+                """
+                SELECT n.id, n.item_id, n.match_id, n.title, n.message, n.is_read, n.created_at
+                FROM notifications n
+                INNER JOIN items i ON n.item_id = i.id
+                WHERE i.claim_token IN (SELECT value FROM json_each(?))
+                ORDER BY n.created_at DESC
+                LIMIT ?
+                """,
+                (json.dumps(clean_tokens), app_config.NOTIFICATION_FETCH_LIMIT),
+            )
         return [dict(r) for r in cursor.fetchall()]
 
 
@@ -63,19 +74,27 @@ def mark_notification_read(notification_id: str, claim_tokens: list[str]) -> boo
     clean_tokens = [t.strip() for t in claim_tokens if t and t.strip()]
     if not clean_tokens:
         return False
-    placeholders = ", ".join(["?"] * len(clean_tokens))
     with db_session(resolve_connection, commit=True) as (_, cursor, is_pg):
-        exec_sql(
-            cursor,
-            f"""
-            UPDATE notifications
-            SET is_read = 1
-            WHERE id = ?
-              AND item_id IN (SELECT id FROM items WHERE claim_token IN ({placeholders}))
-            """,
-            [notification_id, *clean_tokens],
-            is_pg,
-        )
+        if is_pg:
+            cursor.execute(
+                """
+                UPDATE notifications
+                SET is_read = 1
+                WHERE id = %s
+                  AND item_id IN (SELECT id FROM items WHERE claim_token = ANY(%s))
+                """,
+                (notification_id, clean_tokens),
+            )
+        else:
+            cursor.execute(
+                """
+                UPDATE notifications
+                SET is_read = 1
+                WHERE id = ?
+                  AND item_id IN (SELECT id FROM items WHERE claim_token IN (SELECT value FROM json_each(?)))
+                """,
+                (notification_id, json.dumps(clean_tokens)),
+            )
         return cursor.rowcount > 0
 
 
@@ -150,7 +169,10 @@ def clear_rate_limits(prefix: Optional[str] = None) -> None:
 
 def reset_all_tables() -> None:
     """Delete all application data across tables prior to re-seeding demo data."""
-    tables = ("notifications", "verification_challenges", "audit_logs", "matches", "items", "rate_limits")
     with db_session(resolve_connection, commit=True) as (_, cursor, is_pg):
-        for table in tables:
-            exec_sql(cursor, f"DELETE FROM {table}", (), is_pg)
+        exec_sql(cursor, "DELETE FROM notifications", (), is_pg)
+        exec_sql(cursor, "DELETE FROM verification_challenges", (), is_pg)
+        exec_sql(cursor, "DELETE FROM audit_logs", (), is_pg)
+        exec_sql(cursor, "DELETE FROM matches", (), is_pg)
+        exec_sql(cursor, "DELETE FROM items", (), is_pg)
+        exec_sql(cursor, "DELETE FROM rate_limits", (), is_pg)

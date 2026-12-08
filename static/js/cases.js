@@ -404,7 +404,9 @@ window.ReclaimCases = (() => {
           detail: l.detail || `Item ${String(l.item_id || '').slice(0, 8)} · ${ui.formatDate(l.timestamp)}`,
         })));
       }
-    } catch (_) {}
+    } catch (err) {
+      console.warn('[reclaim] Audit logs unavailable', err);
+    }
   }
 
   return {

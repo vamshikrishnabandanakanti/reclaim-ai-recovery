@@ -7,7 +7,15 @@ from contextlib import contextmanager
 import logging
 import os
 import sqlite3
+import tempfile
 from typing import Any, Callable, Iterator, Optional
+
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+except ImportError:  # pragma: no cover - optional when only SQLite is installed
+    psycopg = None  # type: ignore[assignment]
+    dict_row = None  # type: ignore[assignment]
 
 import core.config as app_config
 
@@ -15,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 PG_INIT_ADVISORY_LOCK_ID: int = 948271
 PG_SEED_ADVISORY_LOCK_ID: int = 948272
-VERCEL_SQLITE_PATH: str = "/tmp/lost_found.db"
+VERCEL_SQLITE_PATH: str = os.path.join(tempfile.gettempdir(), "lost_found.db")
 LOCAL_SQLITE_PATH: str = "lost_found.db"
 
 
@@ -78,9 +86,8 @@ def get_connection() -> Any:
     """
     db_url = get_database_url()
     if is_postgres_url(db_url):
-        import psycopg
-        from psycopg.rows import dict_row
-
+        if psycopg is None or dict_row is None:
+            raise RuntimeError("psycopg is required when DATABASE_URL targets PostgreSQL.")
         return psycopg.connect(db_url, row_factory=dict_row)
 
     sqlite_path = VERCEL_SQLITE_PATH if os.getenv("VERCEL") else LOCAL_SQLITE_PATH

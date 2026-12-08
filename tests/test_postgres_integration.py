@@ -52,15 +52,14 @@ def test_real_postgres_migrations_idempotency_and_rollback():
     assert db.get_item_by_id(first_item.id)["status"] == "RECOVERED"
 
     # Explicit rollback guarantees zero partial writes
-    with pytest.raises(RuntimeError, match="abort-pg"):
-        with atomic_transaction(db.get_connection) as tx:
-            tx.execute(
-                "INSERT INTO items (id, report_type, item_name, category, brand, primary_color, "
-                "distinguishing_marks, public_summary, hidden_verification_facts, location_zone, "
-                "reported_at, contact_email, embedding_json) VALUES "
-                "('pg-rollback-1', 'LOST', 'Temp', 'Cat', 'B', 'Black', '', 'S', '[]', 'Zone', '2026-01-01', 'a@b.com', '[]')"
-            )
-            raise RuntimeError("abort-pg")
+    with pytest.raises(RuntimeError, match="abort-pg"), atomic_transaction(db.get_connection) as tx:
+        tx.execute(
+            "INSERT INTO items (id, report_type, item_name, category, brand, primary_color, "
+            "distinguishing_marks, public_summary, hidden_verification_facts, location_zone, "
+            "reported_at, contact_email, embedding_json) VALUES "
+            "('pg-rollback-1', 'LOST', 'Temp', 'Cat', 'B', 'Black', '', 'S', '[]', 'Zone', '2026-01-01', 'a@b.com', '[]')"
+        )
+        raise RuntimeError("abort-pg")
     assert db.get_item_by_id("pg-rollback-1") is None
 
 

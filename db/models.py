@@ -2,9 +2,12 @@
 Shared Pydantic database models, row serialization helpers, and dynamic connection resolution.
 """
 
+import sys
 from typing import Any, Optional
 
 from pydantic import BaseModel
+
+from db.connection import get_connection as _default_get_connection
 
 
 AUDIT_DETAIL_MAX_LEN: int = 300
@@ -12,9 +15,10 @@ AUDIT_DETAIL_MAX_LEN: int = 300
 
 def resolve_connection() -> Any:
     """Resolve active DB connection through db.database so monkeypatches in tests apply uniformly."""
-    import db.database as facade
-
-    return facade.get_connection()
+    facade = sys.modules.get("db.database")
+    if facade is not None:
+        return facade.get_connection()
+    return _default_get_connection()
 
 
 class InternalItem(BaseModel):

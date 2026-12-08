@@ -30,11 +30,11 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
 _db_init_lock = threading.Lock()
-_initialized_conn_fn: Any = None
+_db_init_state: dict[str, Any] = {"conn_fn": None}
 
 _CSP_POLICY = (
     "default-src 'self'; "
-    "script-src 'self' https://cdn.tailwindcss.com; "
+    "script-src 'self'; "
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
     "font-src 'self' https://fonts.gstatic.com data:; "
     "img-src 'self' data: blob:; "
@@ -50,15 +50,14 @@ _SENSITIVE_NO_STORE_SUFFIXES = ("/recovery", "/verify", "/questions", "/redeem",
 
 def _ensure_db_ready() -> None:
     """Thread-safe lazy DB initialization for serverless cold starts."""
-    global _initialized_conn_fn
-    if _initialized_conn_fn is db.get_connection:
+    if _db_init_state["conn_fn"] is db.get_connection:
         return
     with _db_init_lock:
-        if _initialized_conn_fn is db.get_connection:
+        if _db_init_state["conn_fn"] is db.get_connection:
             return
         init_db()
         seed_demo_data()
-        _initialized_conn_fn = db.get_connection
+        _db_init_state["conn_fn"] = db.get_connection
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):

@@ -8,6 +8,7 @@ from core.config import CHALLENGE_TTL_MINUTES
 from core.gemini_client import GeminiRateLimitError, GeminiService, GeminiServiceError
 from core.security import hash_token, safe_json_list
 from db.database import (
+    Match,
     get_item_by_id,
     get_match_by_id,
     get_verification_challenge,
@@ -52,7 +53,7 @@ class OrchestratorAgent:
     Orchestrator -> Intake -> Matcher -> Verifier -> Recovery
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize shared GeminiService and all pipeline specialist agents."""
         self.gemini = GeminiService()
         self.intake = IntakeAgent(self.gemini)
@@ -226,12 +227,12 @@ class OrchestratorAgent:
             private_image_bytes=private_image_bytes,
             private_mime_type=private_mime_type,
         )
-        if err:
-            return err
+        if err or extraction_result is None:
+            return err or {"error": "Extraction failed", "error_code": 502, "trace": self.trace}
 
         matches, err = await self._run_matching_stage(extraction_result)
-        if err:
-            return err
+        if err or matches is None:
+            return err or {"error": "Matching failed", "error_code": 502, "trace": self.trace}
 
         total_ms = int((time.time() - pipeline_start) * 1000)
         self._log_event(
@@ -367,6 +368,31 @@ class OrchestratorAgent:
         )
         return handoff_receipt
 
+    def _load_verification_context(
+        self,
+        match_id: str,
+        questions: Optional[list[str]],
+    ) -> tuple[Optional[tuple[Match, dict, list[str]]], Optional[dict]]:
+        """Validate match, found item, and challenge questions before answer verification."""
+        match = get_match_by_id(match_id)
+        if not match:
+            self._log_event(AgentTraceEvent("OrchestratorAgent", 0, "process_verification", "FAILED", f"Match {match_id[:8]} not found"))
+            return None, {"error": "Match not found", "error_code": 404, "trace": self.trace}
+
+        found_item = self._load_full_found_item(match.found_item_id)
+        if not found_item:
+            self._log_event(AgentTraceEvent("OrchestratorAgent", 0, "process_verification", "FAILED", "Found item not found"))
+            return None, {"error": "Found item not found", "error_code": 404, "trace": self.trace}
+
+        resolved_questions = questions
+        if not resolved_questions:
+            challenge = get_verification_challenge(match_id)
+            if not challenge or not challenge.get("questions"):
+                return None, {"error": "Active verification challenge not found. Request questions first.", "error_code": 403, "trace": self.trace}
+            resolved_questions = challenge["questions"]
+
+        return (match, found_item, resolved_questions), None
+
     async def process_verification(
         self,
         match_id: str,
@@ -379,22 +405,11 @@ class OrchestratorAgent:
         followed by RecoveryAgent on pass.
         """
         self.trace = []
+        ctx, ctx_err = self._load_verification_context(match_id, questions)
+        if ctx_err or ctx is None:
+            return ctx_err or {"error": "Verification context unavailable", "error_code": 404, "trace": self.trace}
 
-        match = get_match_by_id(match_id)
-        if not match:
-            self._log_event(AgentTraceEvent("OrchestratorAgent", 0, "process_verification", "FAILED", f"Match {match_id[:8]} not found"))
-            return {"error": "Match not found", "error_code": 404, "trace": self.trace}
-
-        found_item = self._load_full_found_item(match.found_item_id)
-        if not found_item:
-            self._log_event(AgentTraceEvent("OrchestratorAgent", 0, "process_verification", "FAILED", "Found item not found"))
-            return {"error": "Found item not found", "error_code": 404, "trace": self.trace}
-
-        if not questions:
-            challenge = get_verification_challenge(match_id)
-            if not challenge or not challenge.get("questions"):
-                return {"error": "Active verification challenge not found. Request questions first.", "error_code": 403, "trace": self.trace}
-            questions = challenge["questions"]
+        match, found_item, resolved_questions = ctx
         self._log_event(
             AgentTraceEvent(
                 agent_name="OrchestratorAgent",
@@ -406,30 +421,29 @@ class OrchestratorAgent:
             item_id=match_id,
         )
 
-        verdict, err = await self._run_verification_stage(match_id, found_item, questions, claimant_answers)
-        if err:
-            return err
+        verdict, err = await self._run_verification_stage(match_id, found_item, resolved_questions, claimant_answers)
+        if err or verdict is None:
+            return err or {"error": "Verification failed", "error_code": 502, "trace": self.trace}
 
         if not verdict.verified:
             return {
                 "verified": False,
                 "score": verdict.score,
                 "audit_reason": verdict.audit_reason,
-                "questions": questions,
+                "questions": resolved_questions,
                 "trace": self.trace,
             }
 
         lost_row = get_item_by_id(match.lost_item_id)
         if not lost_row:
             return {"error": "Lost item not found", "error_code": 404, "trace": self.trace}
-        lost_item = dict(lost_row)
 
-        handoff_receipt = self._dispatch_handoff_stage(match_id, lost_item, found_item)
+        handoff_receipt = self._dispatch_handoff_stage(match_id, dict(lost_row), found_item)
         return {
             "verified": True,
             "score": verdict.score,
             "audit_reason": verdict.audit_reason,
-            "questions": questions,
+            "questions": resolved_questions,
             "handoff": handoff_receipt,
             "trace": self.trace,
         }

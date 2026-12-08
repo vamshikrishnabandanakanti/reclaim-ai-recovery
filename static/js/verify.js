@@ -52,7 +52,9 @@ window.ReclaimVerify = (() => {
           </div>
         `).join('');
       }
-    } catch (_) {}
+    } catch (err) {
+      console.warn('[reclaim] Notifications unavailable', err);
+    }
   }
 
   async function markNotificationRead(notifId) {
@@ -64,7 +66,9 @@ window.ReclaimVerify = (() => {
         headers: { 'X-Claim-Tokens': tokens.join(',') },
       });
       await loadNotifications();
-    } catch (_) {}
+    } catch (err) {
+      console.warn('[reclaim] Failed to mark notification read', err);
+    }
   }
 
   function closeModal() {

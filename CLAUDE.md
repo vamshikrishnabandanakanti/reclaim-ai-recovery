@@ -8,7 +8,7 @@ Built with FastAPI, modular router and repository layers (`routes/`, `db/`, `age
 - `core/{config,gemini_client,security}.py`: Typed constants, structured Gemini wrapper with LRU embedding cache and 503 retry, structural image magic-byte validation (JPEG/PNG/WEBP), prompt delimiting, clue redaction, and atomic `SlidingWindowRateLimiter`.
 - `agents/{intake_agent,matcher_agent,verifier_agent,recovery_agent,orchestrator}.py`: 5-agent multimodal pipeline with bounded `0-100` match scoring, private clue isolation, server-side challenge grading, and handoff notifications.
 - `db/{connection,migrations,seed,models,item_repo,match_repo,ops_repo,database}.py`: Row-locked (`FOR UPDATE` / `BEGIN IMMEDIATE`) PostgreSQL and SQLite repositories with automatic baseline seeding.
-- `static/{index.html,styles.css,js/*.js}`: WCAG AA accessible, responsive multi-view SPA with drawer focus management, dialog focus traps, and `>= 44px` mobile touch targets.
+- `static/{index.html,tailwind.css,styles.css,js/*.js}`: WCAG AA accessible, responsive multi-view SPA with pre-compiled Tailwind CSS (zero external script CDN), drawer focus management, dialog focus traps, and `>= 44px` mobile touch targets.
 
 ## Quality & Deployment
 - Keep repository under 5 MB on `main`, with zero committed `.env` or database files.
