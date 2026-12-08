@@ -1469,9 +1469,27 @@ def test_gemini_service_retries_errors_and_embedding_cache(mocked_client, monkey
             )
         raise AssertionError(f"Unexpected schema {response_schema}")
 
+    async def mock_embed(self, _text):
+        return [0.9, 0.1, 0.0]
+
     monkeypatch.setattr(GeminiService, "generate_structured", mock_gen)
+    monkeypatch.setattr(GeminiService, "embed_text", mock_embed)
     mocked_client.post("/api/demo/reset", headers={"X-Admin-Token": ADMIN_TOKEN})
     demo_res = mocked_client.post("/api/demo/run", headers={"X-Admin-Token": ADMIN_TOKEN})
     assert demo_res.status_code == 200
     assert demo_res.json()["item"]["report_type"] == "FOUND"
     assert demo_res.json()["claim_token"]
+
+    # Exercise report validation guards cleanly
+    assert mocked_client.post(
+        "/api/reports",
+        data={"report_type": "INVALID", "description": "Valid description here", "location_zone": "Library", "contact_email": "u@campus.edu"},
+    ).status_code == 400
+    assert mocked_client.post(
+        "/api/reports",
+        data={"report_type": "LOST", "description": "no", "location_zone": "Library", "contact_email": "u@campus.edu"},
+    ).status_code == 400
+    assert mocked_client.post(
+        "/api/reports",
+        data={"report_type": "LOST", "description": "Valid description here", "location_zone": " ", "contact_email": "u@campus.edu"},
+    ).status_code == 400
