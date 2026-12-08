@@ -57,6 +57,6 @@ REPORT_RATE_LIMIT_ATTEMPTS: int = 10
 # Security & CORS Origins (header-based auth; credentialed wildcard CORS disabled)
 _raw_origins = os.getenv(
     "ALLOWED_ORIGINS",
-    "https://reclaim-lost-found.vercel.app,http://localhost:8080,http://127.0.0.1:8080,http://localhost:3000",
+    "https://reclaim-ai-recovery.vercel.app,https://reclaim-lost-found.vercel.app,http://localhost:8080,http://127.0.0.1:8080,http://localhost:3000",
 )
 ALLOWED_ORIGINS: list[str] = [o.strip() for o in _raw_origins.split(",") if o.strip()]

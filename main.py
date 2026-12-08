@@ -328,13 +328,13 @@ async def _read_optional_image(
         raise HTTPException(status_code=400, detail=detail) from exc
 
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 async def serve_homepage() -> FileResponse:
     """Serve the main single-page web interface."""
     return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 async def health_check() -> dict[str, str]:
     """Return service health and active database backend status."""
     return {

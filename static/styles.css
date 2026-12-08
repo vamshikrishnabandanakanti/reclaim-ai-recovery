@@ -44,9 +44,10 @@ body {
   outline-offset: 2px;
 }
 
-/* Mobile 44px minimum touch targets & viewport overflow protection */
-@media (max-width: 767px) {
+/* Mobile & Tablet 44px minimum touch targets */
+@media (max-width: 1023px) {
   button,
+  a[data-action="switch-view"],
   select,
   input:not([type="file"]):not([type="checkbox"]):not([type="radio"]) {
     min-height: 44px;

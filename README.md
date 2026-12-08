@@ -51,8 +51,8 @@ Open `http://localhost:8080`.
 ## Running Tests & Quality Checks
 
 ```bash
-# Offline regression suite
-pytest tests/test_unit_mocked.py -v
+# Deterministic offline regression suite (also works cleanly via bare `pytest`)
+pytest
 
 # With coverage
 pytest tests/test_unit_mocked.py --cov=core --cov=agents --cov=db --cov=main --cov-report=term-missing

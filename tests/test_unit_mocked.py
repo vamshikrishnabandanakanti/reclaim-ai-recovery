@@ -1279,8 +1279,6 @@ def test_oversized_upload_and_gemini_upstream_error_handling(mocked_client, monk
 
 
 def test_priority_fixes_confidence_bounds_manual_reject_guard_and_challenge_pinning(mocked_client, monkeypatch):
-    import asyncio
-    import pytest
     from pydantic import ValidationError
     from agents.verifier_agent import VerificationVerdict
     from core.security import hash_token
@@ -1314,8 +1312,166 @@ def test_priority_fixes_confidence_bounds_manual_reject_guard_and_challenge_pinn
         return VerificationVerdict(verified=False, score=0, question_results=[], audit_reason="test")
 
     monkeypatch.setattr("agents.verifier_agent.VerificationAgent.verify_answers", mock_verify)
-    from agents.orchestrator import OrchestratorAgent
 
     res = asyncio.run(OrchestratorAgent().process_verification(match.id, ["a", "b", "c"], questions=chal["questions"]))
     assert res["questions"] == ["Old Q1", "Old Q2", "Old Q3"]
     assert captured_questions == ["Old Q1", "Old Q2", "Old Q3"]
+
+
+def test_security_image_magic_bytes_timestamps_and_memory_limiter(monkeypatch):
+    import struct
+    from core.security import hash_token, validate_email
+
+    assert validate_email("owner@campus.edu") == "owner@campus.edu"
+    with pytest.raises(ValueError):
+        validate_email("invalid-email")
+    assert len(hash_token("secret-123")) == 64
+
+    # Structurally valid JPEG (SOI + APP0 + SOF0 16x16 + EOI) & WEBP (RIFF VP8 16x16) & PNG
+    jpeg_bytes = (
+        b"\xff\xd8"
+        b"\xff\xe0\x00\x04\x00\x00"
+        b"\xff\xc0\x00\x0b\x08" + struct.pack(">HH", 16, 16) + b"\x03\x01\x11\x00\x02\x11\x00"
+        b"\xff\xd9"
+    )
+    webp_body = b"WEBP" + b"VP8 " + struct.pack("<I", 10) + b"\x00\x00\x00\x9d\x01\x2a" + struct.pack("<HH", 16, 16)
+    webp_bytes = b"RIFF" + struct.pack("<I", len(webp_body)) + webp_body
+    assert validate_image_upload("image/jpeg", jpeg_bytes) == "image/jpeg"
+    assert validate_image_upload("image/webp", webp_bytes) == "image/webp"
+    assert validate_image_upload("image/png", PNG_BYTES) == "image/png"
+
+    for bad_mime, bad_data in [
+        ("image/gif", b"GIF89a" + b"0" * 16),
+        ("image/jpeg", PNG_BYTES),
+        ("image/jpeg", b"\xff\xd8\xff\xe0\x00\x04\x00\x00\xff\xd9\x00\x00"),  # missing SOF
+        ("image/webp", b"RIFF\x18\x00\x00\x00WEBP" + b"JUNK" + b"\x00" * 14),
+        ("image/png", b"not-an-image"),
+    ]:
+        with pytest.raises(ValueError):
+            validate_image_upload(bad_mime, bad_data)
+
+    assert safe_json_list(None) == []
+    assert safe_json_list("[bad-json") == []
+    assert safe_json_list('{"not": "list"}') == []
+    assert decode_base64_image("data:image/png;base64,not!!valid") is None
+    assert decode_base64_image(None) is None
+
+    assert parse_iso_utc(None) is None
+    assert parse_iso_utc("not-a-date") is None
+    assert parse_iso_utc("2026-01-01T00:00:00Z").utcoffset().total_seconds() == 0
+    assert is_timestamp_expired("not-a-date") is False
+
+    # Exercise isolated uninitialized-table in-memory SlidingWindowRateLimiter fallback
+    mem_limiter = SlidingWindowRateLimiter(max_attempts=2, window_seconds=60, namespace="mem_only")
+    monkeypatch.setenv("DATABASE_URL", "")
+    mem_limiter._db_op = lambda *_args, **_kwargs: None  # force pure memory window path
+    assert mem_limiter.is_allowed("u1", "i1") is True
+    assert mem_limiter.get_remaining_attempts("u1", "i1") == 2
+    assert mem_limiter.check_rate_limit("u1", "i1") is True
+    assert mem_limiter.record_attempt("u1", "i1") is True
+    assert mem_limiter.record_attempt("u1", "i1") is False
+    assert mem_limiter.get_remaining_attempts("u1", "i1") == 0
+    mem_limiter.clear()
+    assert mem_limiter.get_remaining_attempts("u1", "i1") == 2
+
+
+def test_gemini_service_retries_errors_and_embedding_cache(mocked_client, monkeypatch):
+    from types import SimpleNamespace
+    from google.genai import errors as genai_errors
+
+    no_key_svc = GeminiService()
+    no_key_svc.client = None
+    with pytest.raises(GeminiServiceError):
+        asyncio.run(no_key_svc.generate_structured("hi", IntakeExtraction))
+    with pytest.raises(GeminiServiceError):
+        asyncio.run(no_key_svc.embed_text("hi"))
+
+    svc = GeminiService()
+    svc._embedding_cache.clear()
+    svc._MAX_CACHE_SIZE = 2
+
+    async def fast_sleep(_sec):
+        return None
+
+    monkeypatch.setattr("core.gemini_client.asyncio.sleep", fast_sleep)
+
+    class FakeApiError(genai_errors.APIError):
+        def __init__(self, code, message):
+            self.code = code
+            self.message = message
+
+    attempts = {"count": 0}
+
+    async def fake_generate_content(**_kwargs):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise FakeApiError(503, "High demand")
+        return SimpleNamespace(
+            text=IntakeExtraction(
+                item_name="Silver Keychain",
+                category="Keys",
+                brand="Unknown",
+                primary_color="Silver",
+                distinguishing_marks="Two brass keys",
+                public_summary="Silver keyring lost near Library.",
+                hidden_verification_facts=[],
+            ).model_dump_json()
+        )
+
+    svc.client = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=fake_generate_content, embed_content=None)))
+    out = asyncio.run(svc.generate_structured("prompt", IntakeExtraction))
+    assert out.item_name == "Silver Keychain" and attempts["count"] == 2
+
+    async def fake_429(**_kwargs):
+        raise FakeApiError(429, "Quota exceeded")
+
+    svc.client.aio.models.generate_content = fake_429
+    with pytest.raises(GeminiRateLimitError):
+        asyncio.run(svc.generate_structured("prompt", IntakeExtraction))
+
+    # Exercise embed_text caching, LRU eviction, empty vector, and API error mapping
+    embed_calls = {"n": 0}
+
+    async def fake_embed(**_kwargs):
+        embed_calls["n"] += 1
+        return SimpleNamespace(embeddings=[SimpleNamespace(values=[0.5, 0.5])])
+
+    svc.client.aio.models.embed_content = fake_embed
+    assert asyncio.run(svc.embed_text("  MacBook   Air ")) == [0.5, 0.5]
+    assert asyncio.run(svc.embed_text("macbook air")) == [0.5, 0.5]
+    assert embed_calls["n"] == 1
+    assert asyncio.run(svc.embed_text("second key")) == [0.5, 0.5]
+    assert asyncio.run(svc.embed_text("third key triggers eviction")) == [0.5, 0.5]
+    assert len(svc._embedding_cache) == 2
+
+    svc.client.aio.models.embed_content = fake_429
+    with pytest.raises(GeminiRateLimitError):
+        asyncio.run(svc.embed_text("rate limited text"))
+
+    # Exercise mocked /api/demo/run endpoint cleanly
+    async def mock_gen(self, prompt, response_schema, **_kwargs):
+        if response_schema is IntakeExtraction:
+            return IntakeExtraction(
+                item_name="MacBook Air M2 Sleeve",
+                category="Electronics",
+                brand="Apple",
+                primary_color="Silver",
+                distinguishing_marks="Coding sticker",
+                public_summary="Found Silver MacBook Air M2 sleeve at Cafeteria.",
+                hidden_verification_facts=["Coding club sticker inside flap", "Blue tape on 67W charger"],
+            )
+        if response_schema is MatchEvaluation:
+            return MatchEvaluation(
+                confidence_score=91,
+                visual_match_notes="Matches silver sleeve.",
+                spatial_temporal_notes="Cafeteria proximity.",
+                match_reasoning="Strong brand and accessory alignment.",
+            )
+        raise AssertionError(f"Unexpected schema {response_schema}")
+
+    monkeypatch.setattr(GeminiService, "generate_structured", mock_gen)
+    mocked_client.post("/api/demo/reset", headers={"X-Admin-Token": ADMIN_TOKEN})
+    demo_res = mocked_client.post("/api/demo/run", headers={"X-Admin-Token": ADMIN_TOKEN})
+    assert demo_res.status_code == 200
+    assert demo_res.json()["item"]["report_type"] == "FOUND"
+    assert demo_res.json()["claim_token"]

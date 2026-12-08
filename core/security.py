@@ -267,7 +267,7 @@ def decode_base64_image(b64_str: Optional[str]) -> Optional[bytes]:
         return None
     try:
         raw = b64_str.split(",", 1)[1] if "," in b64_str else b64_str
-        return base64.b64decode(raw)
+        return base64.b64decode(raw, validate=True)
     except (ValueError, binascii.Error, TypeError) as exc:
         logger.warning("Failed to decode base64 image payload: %s", type(exc).__name__)
         return None
