@@ -24,14 +24,14 @@ jobs:
       - name: Run Ruff lint checks
         run: ruff check .
       - name: Compile Python bytecode
-        run: python -m py_compile main.py api/index.py core/*.py agents/*.py db/*.py tests/*.py
+        run: python -m py_compile main.py api/index.py core/*.py agents/*.py db/*.py routes/*.py tests/*.py
       - name: Validate frontend JavaScript syntax
         run: |
           for js in static/js/*.js; do
             node --check "$js"
           done
       - name: Run deterministic offline regression tests with coverage
-        run: pytest tests/test_unit_mocked.py -v --cov=core --cov=agents --cov=db --cov=main --cov-report=term-missing --cov-fail-under=80
+        run: pytest tests/test_unit_mocked.py -v --cov=core --cov=agents --cov=db --cov=routes --cov=main --cov-report=term-missing --cov-fail-under=85
 
   postgres-integration:
     runs-on: ubuntu-latest

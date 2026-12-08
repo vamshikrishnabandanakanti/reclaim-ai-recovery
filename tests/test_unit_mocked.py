@@ -1126,11 +1126,16 @@ def test_frontend_static_assets_and_accessibility_structure(mocked_client):
     assert css_res.status_code == 200
     assert "prefers-reduced-motion" in css_res.text
 
+    assert mocked_client.head("/").status_code == 200
+    assert mocked_client.head("/health").status_code == 200
+
     for js_path in (
         "/static/js/tailwind-config.js",
         "/static/js/a11y.js",
         "/static/js/api.js",
         "/static/js/ui.js",
+        "/static/js/cases.js",
+        "/static/js/verify.js",
         "/static/js/desk.js",
         "/static/js/app.js",
     ):
@@ -1140,13 +1145,17 @@ def test_frontend_static_assets_and_accessibility_structure(mocked_client):
 
 
 def test_security_headers_cors_and_rate_limit_spoofing_protection(mocked_client, monkeypatch):
-    home = mocked_client.get("/", headers={"Origin": "https://reclaim-lost-found.vercel.app"})
+    home = mocked_client.get("/", headers={"Origin": "https://reclaim-ai-recovery.vercel.app"})
     assert home.status_code == 200
     assert "content-security-policy" in home.headers
     assert "permissions-policy" in home.headers
     assert "cross-origin-opener-policy" in home.headers
-    assert home.headers.get("access-control-allow-origin") == "https://reclaim-lost-found.vercel.app"
+    assert home.headers.get("x-permitted-cross-domain-policies") == "none"
+    assert home.headers.get("access-control-allow-origin") == "https://reclaim-ai-recovery.vercel.app"
     assert home.headers.get("access-control-allow-credentials") is None
+
+    desk_res = mocked_client.get("/api/staff/desk", headers={"X-Staff-Token": STAFF_TOKEN})
+    assert "no-store" in desk_res.headers.get("cache-control", "")
 
     disallowed = mocked_client.get("/api/items", headers={"Origin": "https://evil.example"})
     assert disallowed.headers.get("access-control-allow-origin") is None

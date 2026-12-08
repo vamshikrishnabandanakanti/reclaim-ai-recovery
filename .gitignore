@@ -3,7 +3,7 @@ __pycache__/
 *.pyc
 .env
 .env.local
-*.db
+*.db*
 .pytest_cache/
 .DS_Store
 .vercel/

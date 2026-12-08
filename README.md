@@ -7,11 +7,11 @@
 ## Architecture
 
 ```
-Browser UI (static/index.html + static/styles.css + static/js/{tailwind-config,a11y,api,ui,desk,app}.js)
+Browser UI (static/index.html + static/styles.css + static/js/{tailwind-config,a11y,api,ui,cases,verify,desk,app}.js)
         │
         ▼
-FastAPI API Layer (main.py)
-  ├── Security Middleware (CSP, Permissions-Policy, COOP, headers, image validation, DB rate limiter)
+FastAPI Application Layer (main.py + routes/{auth,reports,recovery}.py)
+  ├── Security Middleware (CSP, Permissions-Policy, COOP, no-store on sensitive endpoints, rate limiter)
   ├── Token & Staff Authorization (claim_token, challenge_token, recovery_token, staff/admin tokens)
   └── OrchestratorAgent (agents/orchestrator.py)
         ├── 1. IntakeAgent           ──► Gemini structured extraction + multimodal photo analysis + gemini-embedding-001
@@ -20,7 +20,7 @@ FastAPI API Layer (main.py)
         └── 4. RecoveryAgent         ──► Expiring single-use 6-digit handoff PIN + scoped notifications + staff redemption
         │
         ▼
-Database Layer (db/{connection,migrations,seed,database}.py)
+Database Layer (db/{connection,migrations,seed,models,item_repo,match_repo,ops_repo,database}.py)
   ├── Production: Neon PostgreSQL via DATABASE_URL (FOR UPDATE row locks + pg_advisory_xact_lock)
   └── Local Fallback: SQLite (BEGIN IMMEDIATE)
 ```
@@ -55,7 +55,7 @@ Open `http://localhost:8080`.
 pytest
 
 # With coverage
-pytest tests/test_unit_mocked.py --cov=core --cov=agents --cov=db --cov=main --cov-report=term-missing
+pytest --cov=core --cov=agents --cov=db --cov=routes --cov=main --cov-report=term-missing
 
 # Isolated real PostgreSQL concurrency suite (uses TEST_DATABASE_URL, never production)
 TEST_DATABASE_URL="postgresql://user:pass@localhost:5432/reclaim_test" pytest tests/test_postgres_integration.py -v
