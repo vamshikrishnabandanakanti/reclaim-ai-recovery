@@ -14,14 +14,11 @@
     if (icon) icon.classList.add('animate-spin');
     try {
       await Promise.all([
-        cases.loadItems(api.state.currentItemFilter),
+        cases.loadItems(''),
         cases.loadMatches(),
         cases.loadAuditLogs(),
         verify.loadNotifications(),
       ]);
-      if (api.state.currentItemFilter) {
-        await cases.loadItems('');
-      }
     } catch (err) {
       ui.showBanner(err.message || 'Failed to refresh data.', 'error');
     } finally {
@@ -171,6 +168,11 @@
   }
 
   function setupDelegatedEvents() {
+    document.addEventListener('error', (e) => {
+      if (e.target && e.target.tagName === 'IMG' && e.target.dataset.imageFallback) {
+        ui.handleImageError(e.target);
+      }
+    }, true);
     document.getElementById('itemSearchInput')?.addEventListener('input', () => cases.renderItemsGrid());
     document.getElementById('verifyModal')?.addEventListener('click', (e) => {
       if (e.target.id === 'verifyModal') verify.closeModal();

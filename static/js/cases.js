@@ -7,11 +7,6 @@ window.ReclaimCases = (() => {
   const ui = window.ReclaimUI;
   const a11y = window.ReclaimA11y;
 
-  function _formatImageSrc(b64) {
-    const raw = String(b64 || '');
-    return raw.startsWith('data:') ? raw : `data:image/jpeg;base64,${raw}`;
-  }
-
   function renderItemsGrid(itemsOverride = null) {
     const { allItems, currentItemFilter } = api.state;
     const source = itemsOverride || (currentItemFilter ? allItems.filter((i) => i.report_type === currentItemFilter) : allItems);
@@ -40,9 +35,10 @@ window.ReclaimCases = (() => {
 
     grid.innerHTML = filtered.map((item) => {
       const isLost = item.report_type === 'LOST';
-      const mediaHeader = item.image_b64
+      const imgSrc = ui.resolveItemImageSrc(item);
+      const mediaHeader = imgSrc
         ? `<div class="mb-3.5 rounded-md overflow-hidden border border-[#27272A] bg-[#09090B] h-36">
-             <img src="${ui.escapeHtml(_formatImageSrc(item.image_b64))}" alt="${ui.escapeHtml(item.item_name)}" class="w-full h-full object-cover" />
+             <img src="${ui.escapeHtml(imgSrc)}" alt="${ui.escapeHtml(item.item_name)}" loading="lazy" decoding="async" data-image-fallback="card" data-category="${ui.escapeHtml(item.category || '')}" class="w-full h-full object-cover" />
            </div>`
         : '';
       return `
@@ -57,7 +53,7 @@ window.ReclaimCases = (() => {
               <span class="text-[11px] font-mono text-[#94949E] text-right">${ui.escapeHtml(item.location_zone)}</span>
             </div>
             <div class="flex items-start gap-3">
-              ${item.image_b64 ? '' : ui.renderItemThumbnail(item, 'w-9 h-9 mt-0.5')}
+              ${imgSrc ? '' : ui.renderItemThumbnail(item, 'w-9 h-9 mt-0.5')}
               <div class="min-w-0 space-y-1.5">
                 <h2 class="text-[14px] font-semibold text-[#FAFAFA] leading-snug break-words">${ui.escapeHtml(item.item_name)}</h2>
                 <p class="text-[12px] text-[#A1A1AA] leading-relaxed break-words">${ui.escapeHtml(item.public_summary || item.distinguishing_marks)}</p>
@@ -104,14 +100,16 @@ window.ReclaimCases = (() => {
   }
 
   async function loadItems(reportType = api.state.currentItemFilter) {
-    const url = reportType ? `/api/items?report_type=${encodeURIComponent(reportType)}` : '/api/items';
+    const url = reportType
+      ? `/api/items?report_type=${encodeURIComponent(reportType)}&include_images=false`
+      : '/api/items?include_images=false';
     const items = await api.requestJson(url, {}, 'Failed to load directory items');
     if (!reportType) {
       api.state.allItems = items;
       ui.updateDashboardMetrics();
       renderOverviewItems();
-    }
-    if (reportType === api.state.currentItemFilter) {
+      renderItemsGrid();
+    } else if (reportType === api.state.currentItemFilter) {
       renderItemsGrid(items);
     }
   }
@@ -125,7 +123,11 @@ window.ReclaimCases = (() => {
       btn.classList.toggle('text-[#A1A1AA]', !active);
       btn.setAttribute('aria-pressed', String(active));
     });
-    loadItems(type).catch((err) => ui.showBanner(err.message, 'error'));
+    if (api.state.allItems.length) {
+      renderItemsGrid();
+    } else {
+      loadItems(type).catch((err) => ui.showBanner(err.message, 'error'));
+    }
   }
 
   function openItemModal(itemId) {
@@ -134,9 +136,10 @@ window.ReclaimCases = (() => {
     document.getElementById('itemModalTitle').textContent = item.item_name || 'Item Details';
     document.getElementById('itemModalSubtitle').textContent = `${item.report_type} · ${item.id.slice(0, 8)}`;
 
-    const imgHtml = item.image_b64
+    const imgSrc = ui.resolveItemImageSrc(item);
+    const imgHtml = imgSrc
       ? `<div class="rounded-md overflow-hidden border border-[#27272A] bg-[#09090B] max-h-56">
-           <img src="${ui.escapeHtml(_formatImageSrc(item.image_b64))}" alt="${ui.escapeHtml(item.item_name)}" class="w-full h-full object-contain" />
+           <img src="${ui.escapeHtml(imgSrc)}" alt="${ui.escapeHtml(item.item_name)}" decoding="async" data-image-fallback="modal" data-category="${ui.escapeHtml(item.category || '')}" class="w-full h-full object-contain" />
          </div>`
       : '';
 
@@ -352,7 +355,7 @@ window.ReclaimCases = (() => {
   }
 
   async function loadMatches() {
-    api.state.allMatches = await api.requestJson('/api/matches', {}, 'Failed to load matches');
+    api.state.allMatches = await api.requestJson('/api/matches?include_images=false', {}, 'Failed to load matches');
     ui.updateDashboardMetrics();
     renderOverviewMatches();
     renderMatchesList();

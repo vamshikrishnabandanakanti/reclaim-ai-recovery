@@ -30,14 +30,40 @@ def list_open_item_rows(report_type: str) -> list[dict]:
         return [dict(r) for r in cursor.fetchall()]
 
 
-def list_open_items(report_type: Optional[str] = None) -> list[PublicItem]:
+def list_open_items(report_type: Optional[str] = None, include_images: bool = True) -> list[PublicItem]:
     """List open items serialized strictly for public viewing."""
     with db_session(resolve_connection) as (_, cursor, is_pg):
-        if report_type:
-            exec_sql(cursor, "SELECT * FROM items WHERE status = 'OPEN' AND report_type = ?", (report_type,), is_pg)
+        if include_images:
+            if report_type:
+                exec_sql(cursor, "SELECT * FROM items WHERE status = 'OPEN' AND report_type = ?", (report_type,), is_pg)
+            else:
+                exec_sql(cursor, "SELECT * FROM items WHERE status = 'OPEN'", (), is_pg)
         else:
-            exec_sql(cursor, "SELECT * FROM items WHERE status = 'OPEN'", (), is_pg)
-        return [PublicItem(**serialize_public_item(row)) for row in cursor.fetchall()]
+            if report_type:
+                exec_sql(
+                    cursor,
+                    """
+                    SELECT id, report_type, item_name, category, brand, primary_color, public_summary,
+                           location_zone, reported_at, status,
+                           CASE WHEN image_b64 IS NOT NULL AND image_b64 != '' THEN 1 ELSE 0 END AS has_image
+                    FROM items WHERE status = 'OPEN' AND report_type = ?
+                    """,
+                    (report_type,),
+                    is_pg,
+                )
+            else:
+                exec_sql(
+                    cursor,
+                    """
+                    SELECT id, report_type, item_name, category, brand, primary_color, public_summary,
+                           location_zone, reported_at, status,
+                           CASE WHEN image_b64 IS NOT NULL AND image_b64 != '' THEN 1 ELSE 0 END AS has_image
+                    FROM items WHERE status = 'OPEN'
+                    """,
+                    (),
+                    is_pg,
+                )
+        return [PublicItem(**serialize_public_item(row, include_images=include_images)) for row in cursor.fetchall()]
 
 
 def update_item_status(item_id: str, status: str) -> bool:
@@ -59,16 +85,38 @@ def set_item_handoff_pin(item_id: str, handoff_pin: str) -> bool:
         return cursor.rowcount > 0
 
 
-def batch_fetch_public_items(cursor: Any, item_ids: set[str], is_pg: bool = False) -> dict[str, dict]:
+def batch_fetch_public_items(
+    cursor: Any,
+    item_ids: set[str],
+    is_pg: bool = False,
+    include_images: bool = True,
+) -> dict[str, dict]:
     """Batch-fetch and sanitize public item summaries by ID in one SQL query."""
     clean_ids = sorted(i for i in item_ids if i)
     if not clean_ids:
         return {}
     if is_pg:
-        cursor.execute("SELECT * FROM items WHERE id = ANY(%s)", (clean_ids,))
-    else:
-        cursor.execute(
-            "SELECT * FROM items WHERE id IN (SELECT value FROM json_each(?))",
-            (json.dumps(clean_ids),),
+        sql = (
+            "SELECT * FROM items WHERE id = ANY(%s)"
+            if include_images
+            else """
+            SELECT id, report_type, item_name, category, brand, primary_color, public_summary,
+                   location_zone, reported_at, status,
+                   CASE WHEN image_b64 IS NOT NULL AND image_b64 != '' THEN 1 ELSE 0 END AS has_image
+            FROM items WHERE id = ANY(%s)
+            """
         )
-    return {row["id"]: serialize_public_item(row) for row in cursor.fetchall()}
+        cursor.execute(sql, (clean_ids,))
+    else:
+        sql = (
+            "SELECT * FROM items WHERE id IN (SELECT value FROM json_each(?))"
+            if include_images
+            else """
+            SELECT id, report_type, item_name, category, brand, primary_color, public_summary,
+                   location_zone, reported_at, status,
+                   CASE WHEN image_b64 IS NOT NULL AND image_b64 != '' THEN 1 ELSE 0 END AS has_image
+            FROM items WHERE id IN (SELECT value FROM json_each(?))
+            """
+        )
+        cursor.execute(sql, (json.dumps(clean_ids),))
+    return {row["id"]: serialize_public_item(row, include_images=include_images) for row in cursor.fetchall()}
