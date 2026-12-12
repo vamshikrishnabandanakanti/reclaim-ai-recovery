@@ -1567,3 +1567,172 @@ def test_additional_error_paths_and_auth_guards(mocked_client, monkeypatch):
     monkeypatch.setattr(app_config, "DEMO_ADMIN_TOKEN", "")
     assert mocked_client.get("/api/staff/desk", headers={"X-Staff-Token": STAFF_TOKEN}).status_code == 503
     assert mocked_client.post("/api/demo/reset", headers={"X-Admin-Token": ADMIN_TOKEN}).status_code == 403
+
+
+def test_lightweight_list_endpoints_and_public_image_endpoint(mocked_client):
+    import base64
+    import json
+
+    mocked_client.post("/api/demo/reset", headers={"X-Admin-Token": ADMIN_TOKEN})
+    valid_png = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00"
+        b"\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    private_jpeg = b"\xff\xd8\xff\xe0" + (b"\x00" * 32)
+    public_b64 = base64.b64encode(valid_png).decode("ascii")
+    private_b64 = base64.b64encode(private_jpeg).decode("ascii")
+
+    lost_id = db.insert_item({
+        "report_type": "LOST",
+        "item_name": "Photo Test Camera",
+        "category": "Electronics",
+        "brand": "Sony",
+        "primary_color": "Black",
+        "distinguishing_marks": "Secret scratch",
+        "public_summary": "Black compact camera lost in Library.",
+        "hidden_verification_facts": ["Secret scratch"],
+        "location_zone": "Central Library",
+        "reported_at": "2026-12-01T10:00:00+00:00",
+        "contact_email": "owner@campus.edu",
+        "claim_token": "tok-photo-test",
+        "image_b64": f"data:image/png;base64,{public_b64}",
+        "private_image_b64": f"data:image/jpeg;base64,{private_b64}",
+        "embedding_json": "[]",
+        "status": "OPEN",
+    })
+    no_img_id = db.insert_item({
+        "report_type": "FOUND",
+        "item_name": "Plain Camera Pouch",
+        "category": "Electronics",
+        "brand": "Generic",
+        "primary_color": "Black",
+        "distinguishing_marks": "",
+        "public_summary": "Found black pouch in Library.",
+        "hidden_verification_facts": [],
+        "location_zone": "Central Library",
+        "reported_at": "2026-12-01T11:00:00+00:00",
+        "contact_email": "finder@campus.edu",
+        "claim_token": "tok-noimg-test",
+        "image_b64": None,
+        "embedding_json": "[]",
+        "status": "OPEN",
+    })
+    db.insert_match(lost_id, no_img_id, 88, "Visual match", "Same zone", "Likely match")
+
+    # Legacy defaults preserve inline image_b64
+    legacy_items = mocked_client.get("/api/items").json()
+    legacy_item = next(i for i in legacy_items if i["id"] == lost_id)
+    assert legacy_item["image_b64"].endswith(public_b64)
+    assert legacy_item["image_url"] == f"/api/items/{lost_id}/image"
+    assert legacy_item["has_image"] is True
+
+    legacy_matches = mocked_client.get("/api/matches").json()
+    legacy_match = next(m for m in legacy_matches if m["lost_item_id"] == lost_id)
+    assert legacy_match["lost_item"]["image_b64"].endswith(public_b64)
+
+    # Lightweight mode omits image_b64 and preserves directory filtering
+    light_items_res = mocked_client.get("/api/items?report_type=LOST&include_images=false")
+    assert light_items_res.status_code == 200
+    light_items = light_items_res.json()
+    assert all(i["report_type"] == "LOST" for i in light_items)
+    light_lost = next(i for i in light_items if i["id"] == lost_id)
+    assert light_lost["image_b64"] is None
+    assert light_lost["image_url"] == f"/api/items/{lost_id}/image"
+    assert light_lost["has_image"] is True
+
+    light_matches_res = mocked_client.get("/api/matches?include_images=false")
+    assert light_matches_res.status_code == 200
+    light_match = next(m for m in light_matches_res.json() if m["lost_item_id"] == lost_id)
+    assert light_match["lost_item"]["image_b64"] is None
+    assert light_match["lost_item"]["image_url"] == f"/api/items/{lost_id}/image"
+    assert light_match["found_item"]["image_url"] is None
+    assert len(json.dumps(light_match)) < len(json.dumps(legacy_match))
+
+    # Public image endpoint serves decoded public bytes with no-store cache headers (never private_image_b64)
+    img_res = mocked_client.get(f"/api/items/{lost_id}/image")
+    assert img_res.status_code == 200
+    assert img_res.headers["content-type"] == "image/png"
+    assert img_res.headers["cache-control"] == "no-store, private"
+    assert img_res.headers["x-content-type-options"] == "nosniff"
+    assert img_res.content == valid_png
+
+    # Missing & nonexistent images return 404
+    assert mocked_client.get(f"/api/items/{no_img_id}/image").status_code == 404
+    assert mocked_client.get("/api/items/does-not-exist/image").status_code == 404
+
+    # Recovered items become unavailable via public image endpoint and omit inaccessible image URLs in matches
+    assert db.update_item_status(lost_id, "RECOVERED") is True
+    assert mocked_client.get(f"/api/items/{lost_id}/image").status_code == 404
+    recovered_light_match = next(
+        m for m in mocked_client.get("/api/matches?include_images=false").json() if m["lost_item_id"] == lost_id
+    )
+    assert recovered_light_match["lost_item"]["image_url"] is None
+    assert recovered_light_match["lost_item"]["image_b64"] is None
+    assert recovered_light_match["lost_item"]["has_image"] is False
+    recovered_legacy_match = next(
+        m for m in mocked_client.get("/api/matches").json() if m["lost_item_id"] == lost_id
+    )
+    assert recovered_legacy_match["lost_item"]["image_url"] is None
+    assert recovered_legacy_match["lost_item"]["image_b64"] is None
+
+    # Item with only private_image_b64 must never expose it via public image endpoint or image_url
+    priv_only_id = db.insert_item({
+        "report_type": "FOUND",
+        "item_name": "Private Evidence Only Item",
+        "category": "Tech",
+        "brand": "Generic",
+        "primary_color": "Silver",
+        "distinguishing_marks": "",
+        "public_summary": "Found item with private photo only.",
+        "hidden_verification_facts": [],
+        "location_zone": "Cafeteria",
+        "reported_at": "2026-12-01T11:30:00+00:00",
+        "contact_email": "priv@campus.edu",
+        "claim_token": "tok-privonly-test",
+        "image_b64": None,
+        "private_image_b64": f"data:image/jpeg;base64,{private_b64}",
+        "embedding_json": "[]",
+        "status": "OPEN",
+    })
+    assert mocked_client.get(f"/api/items/{priv_only_id}/image").status_code == 404
+    priv_light = next(i for i in mocked_client.get("/api/items?include_images=false").json() if i["id"] == priv_only_id)
+    assert priv_light["image_url"] is None
+    assert priv_light["has_image"] is False
+
+    # Malformed image payload returns 422
+    bad_img_id = db.insert_item({
+        "report_type": "LOST",
+        "item_name": "Bad Image Item",
+        "category": "Other",
+        "brand": "N/A",
+        "primary_color": "Gray",
+        "distinguishing_marks": "",
+        "public_summary": "Item with invalid image payload.",
+        "hidden_verification_facts": [],
+        "location_zone": "Cafeteria",
+        "reported_at": "2026-12-01T12:00:00+00:00",
+        "contact_email": "bad@campus.edu",
+        "claim_token": "tok-badimg-test",
+        "image_b64": "not-valid-base64!!!",
+        "embedding_json": "[]",
+        "status": "OPEN",
+    })
+    assert mocked_client.get(f"/api/items/{bad_img_id}/image").status_code == 422
+
+
+def test_lightweight_queries_postgres_sql_shape(monkeypatch):
+    executed_sql: list[str] = []
+    pg_conn = _make_fake_pg_conn([], executed_sql)
+    monkeypatch.setattr(db, "get_connection", lambda: pg_conn)
+
+    assert db.list_open_items(report_type="LOST", include_images=False) == []
+    normalized_sql = [" ".join(s.split()) for s in executed_sql]
+    assert any("AS has_image FROM items WHERE status = 'OPEN' AND report_type = %s" in s for s in normalized_sql)
+    assert not any("SELECT * FROM items" in s for s in normalized_sql)
+
+    executed_sql.clear()
+    pg_conn_matches = _make_fake_pg_conn([], executed_sql)
+    monkeypatch.setattr(db, "get_connection", lambda: pg_conn_matches)
+    assert db.list_matches_with_items(include_images=False) == []
+    assert any("SELECT * FROM matches" in s for s in executed_sql)

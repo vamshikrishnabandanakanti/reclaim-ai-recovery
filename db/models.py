@@ -53,7 +53,9 @@ class PublicItem(BaseModel):
     public_summary: str
     location_zone: str
     reported_at: str
-    image_b64: Optional[str]
+    image_b64: Optional[str] = None
+    image_url: Optional[str] = None
+    has_image: bool = False
     status: str  # OPEN | MATCHED | RECOVERED
 
 
@@ -82,11 +84,15 @@ class AuditLog(BaseModel):
     timestamp: str
 
 
-def serialize_public_item(row: Any) -> dict:
+def serialize_public_item(row: Any, include_images: bool = True) -> dict:
     """
     Serialize an item row to a public dictionary, strictly excluding private evidence,
     hidden_verification_facts, embedding_json, handoff_pin, contact_email, and claim_token.
     """
+    row_keys = row.keys() if hasattr(row, "keys") else ()
+    raw_b64 = row["image_b64"] if "image_b64" in row_keys else None
+    has_image = bool(row["has_image"]) if "has_image" in row_keys else bool(raw_b64)
+    image_accessible = has_image and row["status"] in ("OPEN", "MATCHED")
     return {
         "id": row["id"],
         "report_type": row["report_type"],
@@ -98,6 +104,8 @@ def serialize_public_item(row: Any) -> dict:
         "public_summary": row["public_summary"],
         "location_zone": row["location_zone"],
         "reported_at": row["reported_at"],
-        "image_b64": row["image_b64"],
+        "image_b64": raw_b64 if (include_images and image_accessible) else None,
+        "image_url": f"/api/items/{row['id']}/image" if image_accessible else None,
+        "has_image": image_accessible,
         "status": row["status"],
     }

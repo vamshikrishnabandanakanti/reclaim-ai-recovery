@@ -5,12 +5,19 @@ Routes for public items/matches/audit-logs, report intake submission, and demo c
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, Form, Header, HTTPException, Request, Response, UploadFile
 
 import core.config as app_config
 from agents.orchestrator import OrchestratorAgent
-from core.security import sanitize_text, validate_email, validate_image_upload
+from core.security import (
+    decode_base64_image,
+    detect_image_mime_from_bytes,
+    sanitize_text,
+    validate_email,
+    validate_image_upload,
+)
 from db.database import (
+    get_item_by_id,
     init_db,
     list_audit_logs,
     list_matches_with_items,
@@ -102,15 +109,44 @@ def _build_public_report_item(item: dict) -> dict:
 
 
 @router.get("/api/items")
-async def get_items(report_type: Optional[str] = None) -> list[dict]:
+async def get_items(report_type: Optional[str] = None, include_images: bool = True) -> list[dict]:
     """Return public open items with private evidence, tokens, PINs, and emails redacted."""
-    return [item.model_dump() for item in list_open_items(report_type=report_type)]
+    return [item.model_dump() for item in list_open_items(report_type=report_type, include_images=include_images)]
+
+
+@router.get("/api/items/{item_id}/image")
+async def get_item_image(item_id: str) -> Response:
+    """Serve decoded public image bytes for active items without exposing private evidence."""
+    row = get_item_by_id(item_id)
+    if not row or row["status"] not in ("OPEN", "MATCHED"):
+        raise HTTPException(status_code=404, detail="Item image unavailable.")
+
+    raw_b64 = dict(row).get("image_b64")
+    if not raw_b64:
+        raise HTTPException(status_code=404, detail="Item image not found.")
+
+    image_bytes = decode_base64_image(raw_b64)
+    if not image_bytes:
+        raise HTTPException(status_code=422, detail="Stored item image is malformed.")
+
+    mime_type = detect_image_mime_from_bytes(image_bytes)
+    if mime_type not in ("image/jpeg", "image/png", "image/webp"):
+        raise HTTPException(status_code=422, detail="Stored item image has an unsupported format.")
+
+    return Response(
+        content=image_bytes,
+        media_type=mime_type,
+        headers={
+            "Cache-Control": "no-store, private",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get("/api/matches")
-async def get_matches() -> list[dict]:
+async def get_matches(include_images: bool = True) -> list[dict]:
     """Return all matches enriched with public item summaries in a single batch."""
-    return list_matches_with_items()
+    return list_matches_with_items(include_images=include_images)
 
 
 @router.get("/api/audit-logs")

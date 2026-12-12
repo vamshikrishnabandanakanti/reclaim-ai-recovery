@@ -426,13 +426,13 @@ def approve_manual_review_atomic(
         return 200, reviewed_at, ""
 
 
-def list_matches_with_items() -> list[dict]:
+def list_matches_with_items(include_images: bool = True) -> list[dict]:
     """List all matches enriched with public item summaries in two queries total."""
     with db_session(resolve_connection) as (_, cursor, is_pg):
         exec_sql(cursor, "SELECT * FROM matches", (), is_pg)
         match_rows = cursor.fetchall()
         item_ids = {r["lost_item_id"] for r in match_rows} | {r["found_item_id"] for r in match_rows}
-        items_by_id = batch_fetch_public_items(cursor, item_ids, is_pg)
+        items_by_id = batch_fetch_public_items(cursor, item_ids, is_pg, include_images=include_images)
 
     result = []
     for row in match_rows:

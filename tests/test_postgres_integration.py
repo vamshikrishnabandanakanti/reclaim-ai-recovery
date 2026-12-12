@@ -99,3 +99,78 @@ def test_real_postgres_concurrent_challenge_pin_redemption_and_rate_limiter():
         allowed_flags = list(pool.map(lambda _: limiter.record_attempt("ip-1", "m-1"), range(6)))
     assert allowed_flags.count(True) == 3
     assert allowed_flags.count(False) == 3
+
+
+def test_real_postgres_lightweight_queries_and_public_image_endpoint():
+    import base64
+    from fastapi.testclient import TestClient
+    from main import app
+
+    valid_png = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00"
+        b"\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    private_jpeg = b"\xff\xd8\xff\xe0" + (b"\x00" * 32)
+    public_b64 = base64.b64encode(valid_png).decode("ascii")
+    private_b64 = base64.b64encode(private_jpeg).decode("ascii")
+
+    lost_id = db.insert_item({
+        "report_type": "LOST",
+        "item_name": "PG Photo Item",
+        "category": "Electronics",
+        "brand": "Sony",
+        "primary_color": "Black",
+        "distinguishing_marks": "Hidden",
+        "public_summary": "Lost camera.",
+        "hidden_verification_facts": ["Hidden"],
+        "location_zone": "Central Library",
+        "reported_at": "2026-12-01T10:00:00+00:00",
+        "contact_email": "pg@campus.edu",
+        "claim_token": "pg-tok",
+        "image_b64": f"data:image/png;base64,{public_b64}",
+        "private_image_b64": f"data:image/jpeg;base64,{private_b64}",
+        "embedding_json": "[]",
+        "status": "OPEN",
+    })
+    found_id = db.insert_item({
+        "report_type": "FOUND",
+        "item_name": "PG Found Pouch",
+        "category": "Electronics",
+        "brand": "Sony",
+        "primary_color": "Black",
+        "distinguishing_marks": "",
+        "public_summary": "Found pouch.",
+        "hidden_verification_facts": [],
+        "location_zone": "Central Library",
+        "reported_at": "2026-12-01T11:00:00+00:00",
+        "contact_email": "pgf@campus.edu",
+        "claim_token": "pg-ftok",
+        "image_b64": None,
+        "embedding_json": "[]",
+        "status": "OPEN",
+    })
+    db.insert_match(lost_id, found_id, 91, "Visual", "Same zone", "Match")
+
+    client = TestClient(app)
+    light_items = client.get("/api/items?report_type=LOST&include_images=false").json()
+    pg_lost = next(i for i in light_items if i["id"] == lost_id)
+    assert pg_lost["image_b64"] is None
+    assert pg_lost["image_url"] == f"/api/items/{lost_id}/image"
+    assert pg_lost["has_image"] is True
+
+    light_matches = client.get("/api/matches?include_images=false").json()
+    pg_match = next(m for m in light_matches if m["lost_item_id"] == lost_id)
+    assert pg_match["lost_item"]["image_b64"] is None
+    assert pg_match["lost_item"]["image_url"] == f"/api/items/{lost_id}/image"
+
+    img_res = client.get(f"/api/items/{lost_id}/image")
+    assert img_res.status_code == 200
+    assert img_res.headers["content-type"] == "image/png"
+    assert img_res.headers["cache-control"] == "no-store, private"
+    assert img_res.content == valid_png
+
+    assert db.update_item_status(lost_id, "RECOVERED") is True
+    assert client.get(f"/api/items/{lost_id}/image").status_code == 404
+    rec_match = next(m for m in client.get("/api/matches?include_images=false").json() if m["lost_item_id"] == lost_id)
+    assert rec_match["lost_item"]["image_url"] is None

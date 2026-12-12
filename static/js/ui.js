@@ -63,14 +63,42 @@
     return '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg>';
   }
 
-  function renderItemThumbnail(item, sizeClass = 'w-11 h-11') {
+  function resolveItemImageSrc(item) {
+    if (item && item.image_url) return String(item.image_url);
     if (item && item.image_b64) {
-      const src = String(item.image_b64).startsWith('data:')
-        ? item.image_b64
-        : `data:image/jpeg;base64,${item.image_b64}`;
-      return `<img src="${escapeHtml(src)}" alt="${escapeHtml(item.item_name || 'Item photo')}" class="${sizeClass} rounded-md object-cover border border-[#27272A] bg-[#09090B] shrink-0" />`;
+      const raw = String(item.image_b64);
+      return raw.startsWith('data:') ? raw : `data:image/jpeg;base64,${raw}`;
     }
-    return `<div class="${sizeClass} rounded-md border border-[#27272A] bg-[#09090B] flex items-center justify-center text-[#A1A1AA] shrink-0" aria-hidden="true">${getCategoryIconSvg(item?.category)}</div>`;
+    return '';
+  }
+
+  function renderItemThumbnail(item, sizeClass = 'w-11 h-11') {
+    const src = resolveItemImageSrc(item);
+    const category = item?.category || '';
+    if (src) {
+      return `<img src="${escapeHtml(src)}" alt="${escapeHtml(item.item_name || 'Item photo')}" loading="lazy" decoding="async" data-image-fallback="thumbnail" data-category="${escapeHtml(category)}" data-size-class="${escapeHtml(sizeClass)}" class="${sizeClass} rounded-md object-cover border border-[#27272A] bg-[#09090B] shrink-0" />`;
+    }
+    return `<div class="${sizeClass} rounded-md border border-[#27272A] bg-[#09090B] flex items-center justify-center text-[#A1A1AA] shrink-0" aria-hidden="true">${getCategoryIconSvg(category)}</div>`;
+  }
+
+  function handleImageError(img) {
+    if (!img || img.tagName !== 'IMG' || !img.dataset.imageFallback) return;
+    if (img.dataset.fallbackHandled === 'true') return;
+    img.dataset.fallbackHandled = 'true';
+    img.removeAttribute('src');
+
+    const mode = img.dataset.imageFallback;
+    const category = img.dataset.category || '';
+    const wrapper = document.createElement('div');
+    wrapper.setAttribute('aria-hidden', 'true');
+    if (mode === 'thumbnail') {
+      const sizeClass = img.dataset.sizeClass || 'w-11 h-11';
+      wrapper.className = `${sizeClass} rounded-md border border-[#27272A] bg-[#09090B] flex items-center justify-center text-[#A1A1AA] shrink-0`;
+    } else {
+      wrapper.className = 'w-full h-full min-h-[5rem] flex items-center justify-center text-[#A1A1AA]';
+    }
+    wrapper.innerHTML = getCategoryIconSvg(category);
+    img.replaceWith(wrapper);
   }
 
   function renderComparisonCard(label, accentClass, item, fallbackName) {
@@ -355,7 +383,9 @@
   window.ReclaimUI = {
     escapeHtml,
     formatDate,
+    resolveItemImageSrc,
     renderItemThumbnail,
+    handleImageError,
     renderComparisonCard,
     showBanner,
     hideBanner,
