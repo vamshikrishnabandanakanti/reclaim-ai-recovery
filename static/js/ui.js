@@ -311,8 +311,9 @@
           </div>
         </div>`;
     }).join('');
-    const totalMs = traces.reduce((s, t) => s + (t.latency_ms || 0), 0);
-    document.getElementById('statLatency').textContent = `Last run: ${totalMs} ms`;
+    const latestComplete = traces.find((t) => t.action === 'complete_report_pipeline');
+    const lastMs = latestComplete ? (latestComplete.latency_ms ?? 0) : (traces[0]?.latency_ms ?? 0);
+    document.getElementById('statLatency').textContent = `Last run: ${lastMs} ms`;
   }
 
   function updateDashboardMetrics() {

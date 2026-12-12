@@ -13,6 +13,7 @@ COPY main.py .
 COPY agents/ ./agents/
 COPY core/ ./core/
 COPY db/ ./db/
+COPY routes/ ./routes/
 COPY static/ ./static/
 
 EXPOSE 8080

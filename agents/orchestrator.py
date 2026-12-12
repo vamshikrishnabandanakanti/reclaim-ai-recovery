@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import secrets
 import time
@@ -119,6 +120,7 @@ class OrchestratorAgent:
         confidential_evidence: Optional[str],
         private_image_bytes: Optional[bytes],
         private_mime_type: Optional[str],
+        request_state: Optional[dict[str, Optional[str]]] = None,
     ) -> tuple[Optional[dict], Optional[dict]]:
         """Execute IntakeAgent extraction/embedding, persist item, and log audit events."""
         start_time = time.time()
@@ -141,6 +143,8 @@ class OrchestratorAgent:
                 "contact_email": contact_email,
                 "claim_token": claim_token,
             })
+            if request_state is not None:
+                request_state["saved_item_id"] = item_id
             extraction_result["id"] = item_id
             extraction_result["contact_email"] = contact_email
 
@@ -204,6 +208,76 @@ class OrchestratorAgent:
         """Process a new lost/found report submission through Orchestrator -> Intake -> Matcher."""
         self.trace = []
         pipeline_start = time.time()
+        request_state: dict[str, Optional[str]] = {"saved_item_id": None}
+        try:
+            return await asyncio.wait_for(
+                self._execute_report_pipeline(
+                    pipeline_start=pipeline_start,
+                    request_state=request_state,
+                    report_type=report_type,
+                    description=description,
+                    location_zone=location_zone,
+                    contact_email=contact_email,
+                    image_bytes=image_bytes,
+                    mime_type=mime_type,
+                    reported_at=reported_at,
+                    confidential_evidence=confidential_evidence,
+                    private_image_bytes=private_image_bytes,
+                    private_mime_type=private_mime_type,
+                ),
+                timeout=50,
+            )
+        except TimeoutError:
+            latency_ms = int((time.time() - pipeline_start) * 1000)
+            saved_item_id = request_state.get("saved_item_id")
+            if saved_item_id:
+                self._log_event(
+                    AgentTraceEvent(
+                        agent_name="OrchestratorAgent",
+                        latency_ms=latency_ms,
+                        action="report_pipeline_timeout",
+                        status="FAILED",
+                        detail=f"Report {saved_item_id} was saved but matching timed out after 50s. Do not resubmit.",
+                    ),
+                    item_id=saved_item_id,
+                )
+                return {
+                    "error": "Report was saved but matching did not finish. Do not resubmit.",
+                    "error_code": 504,
+                    "item_id": saved_item_id,
+                    "trace": self.trace,
+                }
+            self._log_event(
+                AgentTraceEvent(
+                    agent_name="OrchestratorAgent",
+                    latency_ms=latency_ms,
+                    action="report_pipeline_timeout",
+                    status="FAILED",
+                    detail="Pipeline timed out after 50s before completion; safe to retry.",
+                )
+            )
+            return {
+                "error": "Pipeline timed out before completion. Please retry.",
+                "error_code": 504,
+                "trace": self.trace,
+            }
+
+    async def _execute_report_pipeline(
+        self,
+        pipeline_start: float,
+        request_state: dict[str, Optional[str]],
+        report_type: str,
+        description: str,
+        location_zone: str,
+        contact_email: str,
+        image_bytes: Optional[bytes] = None,
+        mime_type: Optional[str] = None,
+        reported_at: Optional[str] = None,
+        confidential_evidence: Optional[str] = None,
+        private_image_bytes: Optional[bytes] = None,
+        private_mime_type: Optional[str] = None,
+    ) -> dict:
+        """Execute intake and matching stages for a new report submission."""
         claim_token = secrets.token_urlsafe(24)
 
         self._log_event(AgentTraceEvent(
@@ -226,6 +300,7 @@ class OrchestratorAgent:
             confidential_evidence=confidential_evidence,
             private_image_bytes=private_image_bytes,
             private_mime_type=private_mime_type,
+            request_state=request_state,
         )
         if err or extraction_result is None:
             return err or {"error": "Extraction failed", "error_code": 502, "trace": self.trace}

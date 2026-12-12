@@ -4,6 +4,7 @@ __pycache__/
 .env
 .env.local
 *.db*
+lost_found.db.test_backup
 .pytest_cache/
 .DS_Store
 .vercel/
