@@ -8,3 +8,5 @@ lost_found.db.test_backup
 .pytest_cache/
 .DS_Store
 .vercel/
+PROJECT_REPORT.md
+report-screenshots/
